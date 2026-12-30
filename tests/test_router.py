@@ -326,7 +326,8 @@ class TestOAuthConfig:
 
 class TestCustomParameters:
     @pytest.fixture(scope="class")
-    def custom_client(self):
+    @classmethod
+    def custom_client(cls):
         app = FastAPI()
         app.include_router(
             build_oauth_router(
@@ -365,7 +366,8 @@ class TestCustomParameters:
 
 class TestMultipleAllowedTenants:
     @pytest.fixture(scope="class")
-    def multi_tenant_client(self):
+    @classmethod
+    def multi_tenant_client(cls):
         app = FastAPI()
         app.include_router(
             build_oauth_router(

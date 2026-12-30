@@ -4,13 +4,26 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Library lower bounds are raised deliberately, not on every release.
+    versioning-strategy: "increase-if-necessary"
+    groups:
+      python:
+        patterns: ["*"]
 
   - package-ecosystem: "pip"
     directory: "/demo/weather_mcp_server"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
+    # Only bump a minimum when the current range excludes the new release.
+    versioning-strategy: "increase-if-necessary"
+    groups:
+      demo:
+        patterns: ["*"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      actions:
+        patterns: ["*"]
