@@ -326,7 +326,8 @@ class TestOAuthConfig:
 
 class TestCustomParameters:
     @pytest.fixture(scope="class")
-    def custom_client(self):
+    @classmethod
+    def custom_client(cls):
         app = FastAPI()
         app.include_router(
             build_oauth_router(
@@ -365,7 +366,8 @@ class TestCustomParameters:
 
 class TestMultipleAllowedTenants:
     @pytest.fixture(scope="class")
-    def multi_tenant_client(self):
+    @classmethod
+    def multi_tenant_client(cls):
         app = FastAPI()
         app.include_router(
             build_oauth_router(
@@ -381,3 +383,49 @@ class TestMultipleAllowedTenants:
     def test_multiple_allowed_tenants_uses_organizations(self, multi_tenant_client):
         data = multi_tenant_client.get("/.well-known/oauth-authorization-server").json()
         assert "organizations" in data["issuer"]
+
+
+# ---------------------------------------------------------------------------
+# Application ID URI and root protected-resource metadata
+# ---------------------------------------------------------------------------
+
+class TestAppIdUri:
+    @pytest.fixture(scope="class")
+    @classmethod
+    def uri_client(cls):
+        app = FastAPI()
+        app.include_router(
+            build_oauth_router(
+                app_id=APP_ID,
+                tenant_id=TENANT_ID,
+                client_secret=SECRET,
+                base_url="https://mcp.example.com",
+                app_id_uri="https://mcp.example.com/mcp/",
+            )
+        )
+        with TestClient(app) as c:
+            yield c
+
+    def test_scope_uses_app_id_uri(self, uri_client):
+        data = uri_client.get("/.well-known/oauth-protected-resource/mcp").json()
+        assert data["resource"] == "https://mcp.example.com/mcp"
+        assert data["scopes_supported"] == ["https://mcp.example.com/mcp/access_as_user"]
+        assert data["scope"] == "https://mcp.example.com/mcp/access_as_user"
+
+    def test_config_scope_uses_app_id_uri(self, uri_client):
+        data = uri_client.get("/oauth/config").json()
+        assert data["scopes"] == ["https://mcp.example.com/mcp/access_as_user"]
+
+    def test_root_metadata_matches_path_metadata(self, uri_client):
+        root = uri_client.get("/.well-known/oauth-protected-resource")
+        assert root.status_code == 200
+        assert root.json() == uri_client.get(
+            "/.well-known/oauth-protected-resource/mcp"
+        ).json()
+
+
+class TestProtectedResourceDefaults:
+    def test_default_scope_and_rfc9728_fields(self, client):
+        data = client.get("/.well-known/oauth-protected-resource").json()
+        assert data["scopes_supported"] == [f"api://{APP_ID}/access_as_user"]
+        assert data["bearer_methods_supported"] == ["header"]

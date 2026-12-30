@@ -54,6 +54,12 @@ def main() -> None:
         # Unauthenticated requests are rejected before reaching MCP.
         resp = client.post("/mcp", json={}, headers={"Accept": HEADERS["Accept"]})
         assert resp.status_code == 401, resp.status_code
+        # ...with a challenge pointing at the protected resource metadata.
+        prm_url = "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
+        challenge = resp.headers["WWW-Authenticate"]
+        assert f'resource_metadata="{prm_url}"' in challenge, challenge
+        prm = client.get(prm_url).json()
+        assert prm["resource"] == "https://mcp.example.com/mcp", prm
 
         # Requests for a host other than PUBLIC_BASE_URL are rejected.
         resp = client.post("/mcp", json={}, headers={**HEADERS, "Host": "evil.example.com"})

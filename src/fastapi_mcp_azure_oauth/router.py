@@ -24,6 +24,7 @@ def build_oauth_router(
     config_redirect_uri_path: str = "/oauth/callback",
     base_url: Optional[str] = None,
     allowed_redirect_uris: Optional[List[str]] = None,
+    app_id_uri: Optional[str] = None,
 ) -> APIRouter:
     """Build and return a FastAPI ``APIRouter`` with all OAuth 2.0 discovery,
     registration, callback, and configuration endpoints.
@@ -37,8 +38,9 @@ def build_oauth_router(
       returned and must be configured in the client out-of-band.  ``POST``
       enrols redirect URIs in Azure AD via Microsoft Graph, restricted to
       ``allowed_redirect_uris``.
-    * **RFC 9728** ``/.well-known/oauth-protected-resource/{slug}`` — protected
-      resource metadata for MCP client autodiscovery.
+    * **RFC 9728** ``/.well-known/oauth-protected-resource`` and
+      ``/.well-known/oauth-protected-resource/{slug}`` — protected resource
+      metadata for MCP client autodiscovery.
     * ``GET /oauth/callback`` — minimal callback endpoint (echoes code + state).
     * ``GET /oauth/config`` — convenience endpoint with MSAL configuration.
 
@@ -51,8 +53,8 @@ def build_oauth_router(
                                   deployments where no restriction is desired.
         client_secret:            Azure AD client secret.  Used only for Microsoft
                                   Graph calls; never returned by any endpoint.
-        api_scope:                Scope name exposed under ``api://{app_id}/``.
-                                  Defaults to ``"access_as_user"``.
+        api_scope:                Scope name exposed under the Application ID
+                                  URI.  Defaults to ``"access_as_user"``.
         resource_path:            Path to the protected MCP resource, e.g. ``"/mcp"``.
                                   Drives the ``/.well-known`` path slugs and the
                                   ``resource`` field in the protected-resource document.
@@ -72,6 +74,17 @@ def build_oauth_router(
                                   enrol in Azure AD.  Any other URI in a
                                   registration request is ignored.  ``None``
                                   (default) enrols no client-supplied URIs.
+        app_id_uri:               The app registration's Application ID URI,
+                                  used to build the advertised scope
+                                  (``{app_id_uri}/{api_scope}``).  Defaults to
+                                  ``api://{app_id}``.  MCP clients send the
+                                  protected-resource URL as the OAuth
+                                  ``resource`` parameter, and Azure AD rejects
+                                  it (``AADSTS9010010``) unless it is the
+                                  Application ID URI of the requested scope, so
+                                  for spec-compliant clients register the
+                                  public MCP URL (``{base_url}{resource_path}``)
+                                  as an Application ID URI and pass it here.
 
     Returns:
         A configured :class:`fastapi.APIRouter`.
@@ -99,6 +112,8 @@ def build_oauth_router(
     configured_base_url = base_url.rstrip("/") if base_url else None
     redirect_uri_allowlist = set(allowed_redirect_uris or [])
     enrolled_uris: Set[str] = set()
+    scope_prefix = (app_id_uri or f"api://{app_id}").rstrip("/")
+    advertised_scope = f"{scope_prefix}/{api_scope}"
 
     # ------------------------------------------------------------------
     # Internal helpers (closures over configuration)
@@ -200,13 +215,7 @@ def build_oauth_router(
         base_url = _base_url(request)
         return _discovery_doc(_authority_tenant(), base_url)
 
-    @router.get(
-        f"/.well-known/oauth-protected-resource/{resource_slug}",
-        summary="RFC 9728 protected resource metadata",
-        tags=["OAuth"],
-    )
-    async def oauth_protected_resource(request: Request) -> Dict[str, Any]:
-        """Return RFC 9728 protected resource metadata for MCP client autodiscovery."""
+    def _protected_resource_doc(request: Request) -> Dict[str, Any]:
         tenant = _authority_tenant()
         base_url = _base_url(request)
         return {
@@ -214,8 +223,30 @@ def build_oauth_router(
             "authorization_servers": [
                 f"https://login.microsoftonline.com/{tenant}/v2.0"
             ],
-            "scope": f"api://{app_id}/{api_scope}",
+            "scopes_supported": [advertised_scope],
+            "bearer_methods_supported": ["header"],
+            # Non-standard; kept for clients written against 2.0.x.
+            "scope": advertised_scope,
         }
+
+    @router.get(
+        "/.well-known/oauth-protected-resource",
+        summary="RFC 9728 protected resource metadata (root)",
+        tags=["OAuth"],
+    )
+    async def oauth_protected_resource_root(request: Request) -> Dict[str, Any]:
+        """Root protected resource metadata, for clients that do not use the
+        path-suffixed location."""
+        return _protected_resource_doc(request)
+
+    @router.get(
+        f"/.well-known/oauth-protected-resource/{resource_slug}",
+        summary="RFC 9728 protected resource metadata",
+        tags=["OAuth"],
+    )
+    async def oauth_protected_resource(request: Request) -> Dict[str, Any]:
+        """Return RFC 9728 protected resource metadata for MCP client autodiscovery."""
+        return _protected_resource_doc(request)
 
     @router.get(
         "/register",
@@ -295,7 +326,7 @@ def build_oauth_router(
             "client_id": app_id,
             "tenant_id": tenant,
             "authority": f"https://login.microsoftonline.com/{tenant}",
-            "scopes": [f"api://{app_id}/{api_scope}"],
+            "scopes": [advertised_scope],
             "redirect_uri": f"{base_url}{config_redirect_uri_path}",
         }
 
