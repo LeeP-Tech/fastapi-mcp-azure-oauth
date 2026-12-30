@@ -56,6 +56,8 @@ class TokenValidator:
         *,
         required_scopes: Optional[List[str]] = None,
         required_roles: Optional[List[str]] = None,
+        app_id_uri: Optional[str] = None,
+        resource_metadata_url: Optional[str] = None,
     ) -> None:
         """
         Args:
@@ -72,15 +74,54 @@ class TokenValidator:
                                 credentials) tokens.  The token's ``roles``
                                 claim must contain at least one.  ``None``
                                 (default) rejects all app-only tokens.
+            app_id_uri:         An additional Application ID URI accepted as
+                                the token audience, e.g. the public MCP URL
+                                when it is registered as the app's
+                                Application ID URI.  ``{app_id}`` and
+                                ``api://{app_id}`` are always accepted.
+            resource_metadata_url: URL of this server's RFC 9728 protected
+                                resource metadata.  When set, it is included
+                                as ``resource_metadata`` in every
+                                ``WWW-Authenticate`` challenge, as the MCP
+                                authorization spec requires.
         """
         self.app_id = app_id
         self.allowed_tenants: List[str] = [t.lower() for t in allowed_tenant_ids or []]
         self.required_scopes: List[str] = required_scopes or []
         self.required_roles: List[str] = required_roles or []
+        self.accepted_audiences: List[str] = [app_id, f"api://{app_id}"]
+        if app_id_uri:
+            self.accepted_audiences.append(app_id_uri.rstrip("/"))
+        self.resource_metadata_url = resource_metadata_url
         self.jwks_clients: Dict[str, PyJWKClient] = {}
         logger.info("TokenValidator initialised for app: %s", app_id)
         if self.allowed_tenants:
             logger.info("Tenant allowlist: %s", self.allowed_tenants)
+
+    # ------------------------------------------------------------------
+    # WWW-Authenticate challenges
+    # ------------------------------------------------------------------
+
+    def challenge_headers(
+        self,
+        error: Optional[str] = None,
+        description: Optional[str] = None,
+    ) -> Dict[str, str]:
+        """Return a ``WWW-Authenticate`` header for a 401/403 response.
+
+        Includes ``resource_metadata`` when ``resource_metadata_url`` is
+        configured, so MCP clients can discover how to authenticate.  Use
+        this in your own middleware to keep challenges consistent.
+        """
+        params = []
+        if self.resource_metadata_url:
+            params.append(f'resource_metadata="{self.resource_metadata_url}"')
+        if error:
+            params.append(f'error="{error}"')
+        if description:
+            params.append(f'error_description="{description}"')
+        value = "Bearer " + ", ".join(params) if params else "Bearer"
+        return {"WWW-Authenticate": value}
 
     # ------------------------------------------------------------------
     # JWKS client cache
@@ -112,7 +153,8 @@ class TokenValidator:
         4. Verify signature and expiry with ``RS256`` (``exp`` is required).
         5. Explicitly confirm the signed ``iss`` matches the tenant used to
            select the JWKS key (prevents key-confusion attacks).
-        6. Verify ``aud`` is either ``{app_id}`` or ``api://{app_id}``.
+        6. Verify ``aud`` is ``{app_id}``, ``api://{app_id}`` or the
+           configured ``app_id_uri``.
         7. Verify the token is an access token with sufficient permissions
            (``scp`` for delegated tokens, ``roles`` for app-only tokens).
 
@@ -139,10 +181,18 @@ class TokenValidator:
             elif issuer.startswith("https://sts.windows.net/"):
                 tenant_id = issuer.split("/")[-2]
             else:
-                raise HTTPException(status_code=401, detail="Token issuer is not Azure AD")
+                raise HTTPException(
+                    status_code=401,
+                    detail="Token issuer is not Azure AD",
+                    headers=self.challenge_headers("invalid_token", "Invalid issuer"),
+                )
 
             if not _TENANT_ID_RE.match(tenant_id):
-                raise HTTPException(status_code=401, detail="Token issuer is not Azure AD")
+                raise HTTPException(
+                    status_code=401,
+                    detail="Token issuer is not Azure AD",
+                    headers=self.challenge_headers("invalid_token", "Invalid issuer"),
+                )
             tenant_id = tenant_id.lower()
 
             # Step 2 — tenant allowlist check
@@ -187,8 +237,7 @@ class TokenValidator:
             # Only the bare app_id GUID and the api:// URI are valid audiences.
             # api://{app_id}/.default is a scope designator, not a token audience.
             token_audience = claims.get("aud")
-            accepted_audiences = [self.app_id, f"api://{self.app_id}"]
-            if token_audience not in accepted_audiences:
+            if token_audience not in self.accepted_audiences:
                 raise jwt.InvalidAudienceError(
                     f"Token audience {token_audience!r} is not accepted"
                 )
@@ -203,12 +252,7 @@ class TokenValidator:
             raise HTTPException(
                 status_code=401,
                 detail="Token has expired",
-                headers={
-                    "WWW-Authenticate": (
-                        'Bearer error="invalid_token", '
-                        'error_description="The access token expired"'
-                    )
-                },
+                headers=self.challenge_headers("invalid_token", "The access token expired"),
             )
         except jwt.InvalidAudienceError:
             actual_aud = unverified_claims.get("aud", "unknown")
@@ -218,34 +262,19 @@ class TokenValidator:
                     f"Invalid token audience. "
                     f"Expected api://{self.app_id}, got: {actual_aud}"
                 ),
-                headers={
-                    "WWW-Authenticate": (
-                        'Bearer error="invalid_token", '
-                        'error_description="Invalid audience"'
-                    )
-                },
+                headers=self.challenge_headers("invalid_token", "Invalid audience"),
             )
         except jwt.InvalidIssuerError:
             raise HTTPException(
                 status_code=401,
                 detail="Invalid token issuer",
-                headers={
-                    "WWW-Authenticate": (
-                        'Bearer error="invalid_token", '
-                        'error_description="Invalid issuer"'
-                    )
-                },
+                headers=self.challenge_headers("invalid_token", "Invalid issuer"),
             )
         except jwt.InvalidSignatureError:
             raise HTTPException(
                 status_code=401,
                 detail="Invalid token signature",
-                headers={
-                    "WWW-Authenticate": (
-                        'Bearer error="invalid_token", '
-                        'error_description="Invalid signature"'
-                    )
-                },
+                headers=self.challenge_headers("invalid_token", "Invalid signature"),
             )
         except HTTPException:
             raise
@@ -254,12 +283,7 @@ class TokenValidator:
             raise HTTPException(
                 status_code=401,
                 detail="Token validation failed",
-                headers={
-                    "WWW-Authenticate": (
-                        'Bearer error="invalid_token", '
-                        'error_description="Token validation failed"'
-                    )
-                },
+                headers=self.challenge_headers("invalid_token", "Token validation failed"),
             )
 
     def _check_permissions(self, claims: Dict[str, Any]) -> None:
@@ -279,12 +303,10 @@ class TokenValidator:
         raise HTTPException(
             status_code=403,
             detail="Token does not grant the required permissions",
-            headers={
-                "WWW-Authenticate": (
-                    'Bearer error="insufficient_scope", '
-                    'error_description="Token does not grant the required permissions"'
-                )
-            },
+            headers=self.challenge_headers(
+                "insufficient_scope",
+                "Token does not grant the required permissions",
+            ),
         )
 
     async def validate_token_async(self, token: str) -> Dict[str, Any]:
@@ -314,7 +336,7 @@ class TokenValidator:
             raise HTTPException(
                 status_code=401,
                 detail="Authentication required. Provide Authorization: Bearer <token>",
-                headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+                headers=self.challenge_headers("invalid_token"),
             )
         return await self.validate_token_async(authorization[7:])
 

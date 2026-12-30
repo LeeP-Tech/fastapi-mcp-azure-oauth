@@ -17,6 +17,7 @@ export AZURE_CLIENT_SECRET="your-client-secret"
 export PUBLIC_BASE_URL="https://weather-mcp.example.com"          # public URL of this server (required unless serving on localhost)
 export AZURE_ALLOWED_TENANT_IDS="yyyyyyyy-yyyy-yyyy-yyyy-yyyyyyyyyyyy"  # defaults to AZURE_TENANT_ID
 export ALLOWED_REDIRECT_URIS="https://your-client.example.com/callback" # URIs /register may enrol
+export AZURE_APP_ID_URI="https://weather-mcp.example.com/mcp"     # Application ID URI; see the main README's "Connecting MCP clients"
 
 uvicorn demo.weather_mcp_server.server:app --reload
 ```

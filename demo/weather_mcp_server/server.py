@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 from urllib.parse import urlparse
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
@@ -41,6 +41,14 @@ ALLOWED_TENANT_IDS = [
 ALLOWED_REDIRECT_URIS = [
     u.strip() for u in os.environ.get("ALLOWED_REDIRECT_URIS", "").split(",") if u.strip()
 ]
+# Application ID URI of the app registration.  For MCP clients that send the
+# OAuth `resource` parameter, register the public MCP URL (e.g.
+# https://weather-mcp.example.com/mcp) as an Application ID URI and set it here.
+APP_ID_URI    = os.environ.get("AZURE_APP_ID_URI") or None
+# Where clients discover how to authenticate (RFC 9728), sent in 401 challenges
+RESOURCE_METADATA_URL = (
+    f"{BASE_URL.rstrip('/')}/.well-known/oauth-protected-resource/mcp" if BASE_URL else None
+)
 
 # DNS rebinding protection for the MCP endpoint: only accept requests whose
 # Host header matches the public URL.  Without PUBLIC_BASE_URL, the MCP SDK
@@ -84,6 +92,7 @@ app.include_router(
         allowed_tenant_ids=ALLOWED_TENANT_IDS,
         base_url=BASE_URL,
         allowed_redirect_uris=ALLOWED_REDIRECT_URIS,
+        app_id_uri=APP_ID_URI,
     )
 )
 
@@ -94,6 +103,8 @@ validator = TokenValidator(
     app_id=APP_ID,
     allowed_tenant_ids=ALLOWED_TENANT_IDS,
     required_scopes=["access_as_user"],
+    app_id_uri=APP_ID_URI,
+    resource_metadata_url=RESOURCE_METADATA_URL,
 )
 
 
@@ -107,15 +118,15 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
                 return JSONResponse(
                     status_code=401,
                     content={"detail": "Authentication required. Provide Authorization: Bearer <token>"},
-                    headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+                    headers=validator.challenge_headers("invalid_token"),
                 )
             try:
                 await validator.validate_token_async(auth[7:])
-            except Exception:
+            except HTTPException as exc:
                 return JSONResponse(
-                    status_code=401,
-                    content={"detail": "Invalid or expired token"},
-                    headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+                    status_code=exc.status_code,
+                    content={"detail": exc.detail},
+                    headers=exc.headers or validator.challenge_headers("invalid_token"),
                 )
         return await call_next(request)
 

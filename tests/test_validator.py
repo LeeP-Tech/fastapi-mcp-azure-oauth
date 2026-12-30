@@ -375,3 +375,74 @@ class TestAsDependency:
             claims = await v.validate_token_async("tok")
         pool.assert_awaited_once_with(v.validate_token, "tok")
         assert claims["oid"] == "user-1"
+
+
+# ---------------------------------------------------------------------------
+# Application ID URI audience and WWW-Authenticate challenges
+# ---------------------------------------------------------------------------
+
+MCP_URL = "https://mcp.example.com/mcp"
+PRM_URL = "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
+
+
+class TestAppIdUri:
+    def test_app_id_uri_accepted_as_audience(self):
+        v = TokenValidator(app_id=APP_ID, app_id_uri=MCP_URL + "/")
+        claims = _validate(v, _signed_claims(aud=MCP_URL))
+        assert claims["aud"] == MCP_URL
+
+    def test_default_audiences_still_accepted(self):
+        v = TokenValidator(app_id=APP_ID, app_id_uri=MCP_URL)
+        assert _validate(v, _signed_claims(aud=APP_ID))["aud"] == APP_ID
+
+    def test_unconfigured_uri_audience_rejected(self):
+        with pytest.raises(HTTPException) as exc:
+            _validate(_make_validator(), _signed_claims(aud=MCP_URL))
+        assert exc.value.status_code == 401
+
+
+class TestChallengeHeaders:
+    def test_bare_challenge_without_metadata(self):
+        assert _make_validator().challenge_headers() == {"WWW-Authenticate": "Bearer"}
+
+    def test_challenge_without_metadata_matches_2_0(self):
+        v = _make_validator()
+        assert v.challenge_headers("invalid_token", "Invalid audience") == {
+            "WWW-Authenticate": 'Bearer error="invalid_token", error_description="Invalid audience"'
+        }
+
+    def test_challenge_includes_resource_metadata(self):
+        v = TokenValidator(app_id=APP_ID, resource_metadata_url=PRM_URL)
+        assert v.challenge_headers("invalid_token") == {
+            "WWW-Authenticate": f'Bearer resource_metadata="{PRM_URL}", error="invalid_token"'
+        }
+
+    def test_validation_failure_includes_resource_metadata(self):
+        v = TokenValidator(app_id=APP_ID, resource_metadata_url=PRM_URL)
+        with pytest.raises(HTTPException) as exc:
+            _validate(v, _signed_claims(aud="api://someone-else"))
+        assert f'resource_metadata="{PRM_URL}"' in exc.value.headers["WWW-Authenticate"]
+
+    def test_insufficient_scope_includes_resource_metadata(self):
+        v = TokenValidator(app_id=APP_ID, resource_metadata_url=PRM_URL)
+        with pytest.raises(HTTPException) as exc:
+            _validate(v, _signed_claims(scp=None))
+        assert exc.value.status_code == 403
+        assert f'resource_metadata="{PRM_URL}"' in exc.value.headers["WWW-Authenticate"]
+
+    async def test_missing_token_includes_resource_metadata(self):
+        v = TokenValidator(app_id=APP_ID, resource_metadata_url=PRM_URL)
+        with pytest.raises(HTTPException) as exc:
+            await v.as_dependency(None)
+        assert exc.value.status_code == 401
+        assert exc.value.headers["WWW-Authenticate"] == (
+            f'Bearer resource_metadata="{PRM_URL}", error="invalid_token"'
+        )
+
+    def test_non_azure_issuer_has_challenge(self):
+        v = _make_validator()
+        token = _fake_token(iss="https://evil.example.com/v2.0")
+        with pytest.raises(HTTPException) as exc:
+            v.validate_token(token)
+        assert exc.value.status_code == 401
+        assert "invalid_token" in exc.value.headers["WWW-Authenticate"]

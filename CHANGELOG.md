@@ -9,9 +9,25 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [2.1.0]
+
+Aligns the library with the current MCP authorization spec and Microsoft's guidance for Entra-protected MCP servers. No breaking changes.
+
+### Added
+
+- `app_id_uri` option on `build_oauth_router()` and `TokenValidator()`. The advertised scope is built from it, and the validator accepts it as a token audience. Set it to the public MCP URL (registered as an Application ID URI) so clients that send the OAuth `resource` parameter no longer fail with `AADSTS9010010`.
+- `resource_metadata_url` option on `TokenValidator()`: every `WWW-Authenticate` challenge now carries `resource_metadata="..."`, as the MCP spec requires.
+- `TokenValidator.challenge_headers()` for building matching challenges in your own middleware.
+- Protected resource metadata is also served at the root `/.well-known/oauth-protected-resource`, and includes the RFC 9728 `scopes_supported` and `bearer_methods_supported` fields (`scope` is kept for compatibility).
+- README section on connecting MCP clients, including Copilot Studio.
+
 ### Changed
 
-- Demo server migrated to the MCP Python SDK 2.x (`MCPServer`); requires `mcp>=2.3.0,<3`.
+- The RFC 8414 authorization-server document and `/register` are documented as legacy: current MCP clients discover Azure AD from the protected resource metadata.
+- A token whose issuer is not Azure AD now gets a `WWW-Authenticate` challenge with its 401.
+- Python 3.14 is tested and listed as supported.
+- Demo server migrated to the MCP Python SDK 2.x (`MCPServer`); requires `mcp>=2.4.1,<3` and current FastAPI, httpx and uvicorn.
+- Demo server uses `app_id_uri` (`AZURE_APP_ID_URI`) and `resource_metadata_url`, and passes 403 responses through instead of turning them into 401s.
 
 ### Fixed
 
